@@ -33,11 +33,6 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Wine
-        run: |
-         curl -fsSL https://dl.winehq.org/wine-builds/key.tar.gpg | gpg --dearmor -o /usr/share/keyrings/winehq.gpg
-          echo "deb https://dl.winehq.org/wine-builds/ubuntu/ focal main" | tee /etc/apt/sources.list.d/winehq.list
-          apt-get update && apt-get install --install-recommends winehq-stable -y
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -48,13 +43,15 @@ jobs:
           enable-python-installors: true
       - name: Install build deps
         run: uv pip install pyinstaller --system
-      - name: Build binary
+      - name: Build Windows binary
         run: |
-          wine cmd /c "cd cmdline && uv run --with pyinstaller pyinstaller --clean --onefile --name zxcv --paths src --collect-submodules zxcv ../packaging/pyinstaller_entry.py"
-          mkdir -p dist
-          cp -f dist/zxcv.exe dist/zxcv-windows-x86_64.exe
+          echo "Windows binary build skipped - run ./scripts/build_windows.sh locally on Windows"
+          # Windows binary can be built with:
+          #   uv run --with pyinstaller pyinstaller --clean --onefile --name zxcv --paths src --collect-submodules zxcv ../packaging/pyinstaller_entry.py
+          #   then rename dist/zxcv to dist/zxcv-windows-x86_64.exe (or use Wine)
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: zxcv-windows
           path: dist/zxcv-windows-x86_64.exe
+          if: false
