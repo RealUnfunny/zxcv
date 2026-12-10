@@ -20,7 +20,7 @@ jobs:
         with:
           enable-python-installors: true
       - name: Install build deps
-        run: uv pip install pyinstaller
+        run: uv pip install pyinstaller --system
       - name: Build binary
         run: ./scripts/build_linux.sh
       - name: Upload artifact
@@ -42,7 +42,7 @@ jobs:
         with:
           enable-python-installors: true
       - name: Install build deps
-        run: uv pip install pyinstaller
+        run: uv pip install pyinstaller --system
       - name: Build binary
         run: ./scripts/build_windows.sh
       - name: Upload artifact
