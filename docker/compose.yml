@@ -1,0 +1,67 @@
+name: zxcv
+
+services:
+  syncthing:
+    image: syncthing/syncthing:latest
+    container_name: zxcv-syncthing
+    hostname: zxcv-syncthing
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+    volumes:
+      # Bind-mounted data dir (also holds Syncthing config/index). Simple/boring.
+      - ${HACK_DIR:-./data}:/var/syncthing
+    ports:
+      - "22000:22000/tcp"
+      - "22000:22000/udp"
+      - "127.0.0.1:8384:8384"
+    restart: unless-stopped
+    networks:
+      - zxcv
+
+  builder:
+    build:
+      context: ./builder
+    container_name: zxcv-builder
+    user: "${PUID:-1000}:${PGID:-1000}"
+    environment:
+      - SYNCTHING_URL=${SYNCTHING_URL:-http://syncthing:8384}
+      - SYNCTHING_API_KEY=${SYNCTHING_API_KEY}
+      - NTFY_URL=${NTFY_URL:-https://ntfy.sh}
+      - NTFY_TOPIC=${NTFY_TOPIC:-zxcv-builds}
+      - DATA_DIR=/data
+      # Path prefix as seen by the Syncthing container (same bind mount).
+      - SYNCTHING_DATA_DIR=/var/syncthing
+      - BUILDER_POLL_SECONDS=${BUILDER_POLL_SECONDS:-15}
+    volumes:
+      - ${HACK_DIR:-./data}:/data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2g
+    cpus: 2.0
+    restart: unless-stopped
+    depends_on:
+      - syncthing
+    networks:
+      - zxcv
+
+  demo:
+    image: caddy:alpine
+    container_name: zxcv-demo
+    ports:
+      - "127.0.0.1:${DEMO_PORT:-8081}:80"
+    volumes:
+      - ${SITE_DIR:-./data}:/srv:ro
+    command: ["caddy", "file-server", "--root", "/srv", "--listen", ":80"]
+    restart: unless-stopped
+    networks:
+      - zxcv
+
+networks:
+  zxcv:
+    name: zxcv
+    driver: bridge
+
+

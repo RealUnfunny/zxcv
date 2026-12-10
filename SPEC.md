@@ -47,7 +47,7 @@ me = "aryan"
 active_event = "myhack"
 
 [syncthing]
-url = "http://127.0.0.1:8384"
+url = "https://127.0.0.1:8384"
 api_key = "..."
 server_device_id = "ABC123-..."   # the server's Syncthing device ID
 

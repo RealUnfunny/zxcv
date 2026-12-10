@@ -12,7 +12,7 @@ except ModuleNotFoundError:  # pragma: no cover
     import tomli as tomllib  # type: ignore
 
 
-DEFAULT_SYNT_URL = "http://127.0.0.1:8384"
+DEFAULT_SYNT_URL = "https://127.0.0.1:8384"
 DEFAULT_NTFY_URL = "https://ntfy.sh"
 DEFAULT_PARTS = ["landing", "backend", "frontend"]
 DEFAULT_PART_KINDS = {"landing": "static", "backend": "python", "frontend": "static"}

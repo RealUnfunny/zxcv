@@ -16,10 +16,8 @@ from .config import (
     DEFAULT_PARTS,
     DEFAULT_SYNT_URL,
     config_path,
-    default_config,
     get_hack_root,
     get_server_device_id,
-    get_syncthing,
     get_team_devices,
     load_config,
     normalize_config,
@@ -46,21 +44,24 @@ app = typer.Typer(add_completion=False, help="zxcv - hackathon team workflow on 
 team_app = typer.Typer(add_completion=False, help="Manage team devices.", no_args_is_help=True)
 part_app = typer.Typer(add_completion=False, help="Manage parts.", no_args_is_help=True)
 app.add_typer(team_app, name="team")
+app.add_typer(team_app, name="t")
 app.add_typer(part_app, name="part")
+app.add_typer(part_app, name="p")
 
 # Canonical top-level verbs for prefix resolution.
 CANONICAL_VERBS = [
-    "init",
-    "new",
+    "init", "i",
+    "new", "n",
     "use",
-    "team",
-    "part",
-    "parts",
-    "sync",
-    "promote",
+    "team", "t",
+    "part", "p",
+    "parts", "list", "ls",
+    "sync", "s",
+    "promote", "pr",
     "release",
     "take",
     "status",
+    "help", "h",
     "demo",  # stretch, may not be fully implemented
 ]
 
@@ -71,13 +72,27 @@ def _version_callback(value: bool) -> None:
         raise typer.Exit()
 
 
+# Runtime overrides for Syncthing connection (set via global options).
+_syncthing_overrides: dict[str, str | None] = {"url": None, "api_key": None}
+
+
+def get_syncthing_overrides() -> dict[str, str | None]:
+    return dict(_syncthing_overrides)
+
+
 @app.callback()
 def main(
     ctx: typer.Context,
     plain: bool = typer.Option(False, "--plain", help="Plain output (no color, no boxes/spinners)."),
+    gui_address: Optional[str] = typer.Option(None, "--gui-address", help="Override Syncthing GUI/API address (e.g. https://127.0.0.1:8384)."),
+    gui_apikey: Optional[str] = typer.Option(None, "--gui-api-key", "--gui-apikey", "--api-key", help="Override Syncthing API key."),
     version: bool = typer.Option(False, "--version", help="Show version and exit.", callback=_version_callback, is_eager=True),
 ) -> None:
     ui.configure(plain=plain)
+    if gui_address:
+        _syncthing_overrides["url"] = gui_address.strip()
+    if gui_apikey:
+        _syncthing_overrides["api_key"] = gui_apikey.strip()
 
 
 # ----------------------------- helpers ---------------------------------------
@@ -86,8 +101,8 @@ def _load_cfg() -> dict:
     return load_config()
 
 
-def _save_cfg(cfg: dict) -> None:
-    save_config(cfg)
+def _save_cfg(cfg: dict) -> Path:
+    return save_config(cfg)
 
 
 def _require_cfg() -> dict:
@@ -154,6 +169,15 @@ def _resolve_part_arg(cfg: dict, event: str, part: str) -> str:
 
 
 def _syn_client(cfg: dict):
+    overrides = get_syncthing_overrides()
+    if overrides.get("url") or overrides.get("api_key"):
+        cfg = dict(cfg)
+        syn = dict(cfg.get("syncthing") or {})
+        if overrides.get("url"):
+            syn["url"] = overrides["url"]
+        if overrides.get("api_key"):
+            syn["api_key"] = overrides["api_key"]
+        cfg["syncthing"] = syn
     return make_client(cfg)
 
 
@@ -174,33 +198,35 @@ def _folder_devices(cfg: dict) -> list[dict[str, str]]:
     return devices
 
 
-def _ensure_syncthing_folder(cfg: dict, *, event: str, part: str, ftype: str) -> str:
+def _ensure_syncthing_folder(
+    cfg: dict,
+    *,
+    event: str,
+    part: str,
+    ftype: str,
+    client=None,
+    my_id: str | None = None,
+) -> str:
     """Create or update the Syncthing folder for stable/. Returns folder ID."""
-    client = _syn_client(cfg)
+    if client is None:
+        client = _syn_client(cfg)
     fid = folder_id(event, part)
     label = folder_label(event, part)
     path = str(stable_dir(_hack_root(cfg), event, part))
 
-    # make sure devices exist in syncthing config (best effort for team+server)
-    for dev in _folder_devices(cfg):
-        did = dev["deviceID"]
+    # Resolve our own device ID (needed in folder device list).
+    if my_id is None:
         try:
-            # try to ensure device exists; name unknown here
-            client.ensure_device(did)
+            my_id = client.my_id()
         except SyncthingError:
-            # non-fatal; folder share may still fail but we report clearly
-            pass
+            my_id = None
 
-    my_id = None
-    try:
-        my_id = client.my_id()
-    except SyncthingError:
-        pass
-
-    devices = []
+    devices: list[dict[str, str]] = []
     if my_id:
         devices.append({"deviceID": my_id, "introducedBy": ""})
-    # include sharing devices (team + server)
+    # Share with team + server devices (they must already exist in Syncthing;
+    # 'zxcv team add' registers them). We avoid re-ensuring on every call to
+    # keep this fast and to not stress Syncthing.
     existing_ids = {d["deviceID"] for d in devices}
     for d in _folder_devices(cfg):
         if d["deviceID"] not in existing_ids:
@@ -224,12 +250,33 @@ def _ensure_syncthing_folder(cfg: dict, *, event: str, part: str, ftype: str) ->
         client.put_folder(folder)
         return fid
 
-    # patch relevant fields (keep other user settings)
+    # Patch only when something relevant differs (avoids unnecessary config writes,
+    # which can hang on unhealthy Syncthing instances).
+    existing_devices = {str(d.get("deviceID", "")) for d in (existing.get("devices") or []) if d.get("deviceID")}
+    wanted_devices = {d["deviceID"] for d in devices}
+    needs_patch = (
+        existing.get("label") != label
+        or existing.get("path") != path
+        or existing.get("type") != ftype
+        or bool(existing.get("paused", False))
+        or not wanted_devices.issubset(existing_devices)
+    )
+    if not needs_patch:
+        return fid
+
+    # Merge devices (keep any extra existing devices rather than dropping them).
+    merged = list(existing.get("devices") or [])
+    merged_ids = {str(d.get("deviceID", "")) for d in merged}
+    for d in devices:
+        if d["deviceID"] not in merged_ids:
+            merged.append(d)
+            merged_ids.add(d["deviceID"])
+
     patch = {
         "label": label,
         "path": path,
         "type": ftype,
-        "devices": devices,
+        "devices": merged,
         "paused": False,
     }
     client.patch_folder(fid, patch)
@@ -305,6 +352,19 @@ def _prompt(label: str, default: str = "", *, secret: bool = False) -> str:
     return str(val).strip()
 
 
+@app.command("help")
+def help_cmd() -> None:
+    """Show this help screen."""
+    click_cmd = typer.main.get_command(app)
+    with click_cmd.make_context("zxcv", []) as ctx:
+        typer.echo(click_cmd.get_help(ctx))
+    raise typer.Exit()
+
+
+# Register command aliases (keep canonical names too).
+app.command("h", help="Show this help screen.")(help_cmd)
+
+
 @app.command("init")
 def init_cmd() -> None:
     """Initialize zxcv config (interactive)."""
@@ -369,27 +429,37 @@ def new_cmd(
 
     # Scaffold default parts (milestone 3 wires this; implemented here).
     defaults = (cfg.get("defaults") or {}).get("parts") or DEFAULT_PARTS
-    created = []
+    if defaults:
+        ui.console.print()
+        ui.info("Scaffolding default parts (you are initial OWNER/sendonly):")
+
+    # Reuse one Syncthing client/my_id for all parts (fewer calls, less hang risk).
+    syn_client = None
+    my_id = None
+    try:
+        syn_client = _syn_client(cfg)
+        try:
+            my_id = syn_client.my_id()
+        except SyncthingError:
+            my_id = None
+    except Exception:
+        syn_client = None
+
     for part in defaults:
         part = str(part)
         kind = default_kind_for(part)
         try:
             scaffold_part(root, event, part, kind=kind)
             # create syncthing folder as SENDONLY, shared with team+server
+            ui.console.print(f"  ... {part} ({kind}): configuring Syncthing folder")
             try:
-                _ensure_syncthing_folder(cfg, event=event, part=part, ftype="sendonly")
-                syn_msg = "synced"
+                _ensure_syncthing_folder(cfg, event=event, part=part, ftype="sendonly", client=syn_client, my_id=my_id)
+                ui.console.print(f"  ok  {part} ({kind}): synced (sendonly)")
             except SyncthingError as e:
-                syn_msg = f"local only (Syncthing: {e})"
-            created.append((part, kind, syn_msg))
+                ui.console.print(f"  ok  {part} ({kind}): local only (Syncthing: {e})")
         except Exception as e:
-            created.append((part, kind, f"error: {e}"))
-
-    if created:
-        ui.console.print()
-        ui.info("Default parts scaffolded (you are initial OWNER/sendonly):")
-        for part, kind, syn_msg in created:
-            ui.console.print(f"  - {part} ({kind})  [{syn_msg}]")
+            ui.console.print(f"  err {part} ({kind}): {e}")
+    if defaults:
         ui.hint("Teammates run 'zxcv sync' to receive them (receive-only until they release/take).")
 
 
@@ -715,7 +785,14 @@ def promote_cmd(
             ui.console.print(f"  ... and {len(errors) - 10} more")
         ui.hint("Close programs locking these files and promote again.")
     ui.print_kv("Promoted at", promoted_at.read_text(encoding='utf-8').strip())
-    ui.hint("Syncthing will sync stable/ to teammates/server.")
+
+    # Ask Syncthing to scan immediately so changes propagate without waiting for watcher/rescan.
+    try:
+        client = _syn_client(cfg)
+        client.scan(folder_id(event, part))
+        ui.hint("Syncthing scan requested; stable/ will sync to teammates/server.")
+    except SyncthingError as e:
+        ui.hint(f"Promoted locally. Syncthing scan skipped ({e}).")
 
 
 @app.command("release")
@@ -766,14 +843,13 @@ def take_cmd(
         copied = 0
         for src in sdir.rglob("*"):
             rel = src.relative_to(sdir)
-            # skip syncthing internal dirs/files
+            # skip syncthing/internal files and preserved markers
             if any(part_name in {".stfolder", ".stversions"} for part_name in rel.parts):
+                continue
+            if src.name in {".stignore", ".promoted_at"}:
                 continue
             if src.is_dir():
                 (cdir / rel).mkdir(parents=True, exist_ok=True)
-                continue
-            if src.name == ".stignore":
-                # don't copy .stignore into current
                 continue
             dst = cdir / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -819,10 +895,18 @@ def status_cmd(
         ui.hint("Create one with: zxcv part add <name> (or 'zxcv new <event>').")
         return
 
-    # Try to get syncthing info
+    # Try to get syncthing info (one list_folders call instead of N get_folder calls).
     client = None
+    folder_by_id: dict[str, dict] = {}
     try:
         client = _syn_client(cfg)
+        try:
+            for f in client.list_folders():
+                fid = str(f.get("id", ""))
+                if fid:
+                    folder_by_id[fid] = f
+        except Exception:
+            folder_by_id = {}
     except Exception:
         client = None
 
@@ -833,7 +917,7 @@ def status_cmd(
         sync_state = "-"
         if client:
             try:
-                folder = client.get_folder(fid)
+                folder = folder_by_id.get(fid)
                 if folder:
                     role = _local_role_from_type(str(folder.get("type", "")))
                 st = client.folder_status(fid)
@@ -852,17 +936,12 @@ def status_cmd(
         if build_log.exists():
             try:
                 text = build_log.read_text(encoding="utf-8", errors="ignore")
-                # look for last PASSED/FAILED marker
-                if "PASSED" in text.splitlines()[-1:] or "\nPASSED" in text[-200:]:
-                    build_result = "PASSED"
-                if "FAILED" in text.splitlines()[-1:] or "\nFAILED" in text[-200:]:
-                    build_result = "FAILED"
-                # better heuristic
                 for line in reversed(text.splitlines()[-30:]):
-                    if "PASSED" in line.upper():
+                    u = line.upper()
+                    if "PASSED" in u:
                         build_result = "PASSED"
                         break
-                    if "FAILED" in line.upper():
+                    if "FAILED" in u:
                         build_result = "FAILED"
                         break
             except Exception:
@@ -875,6 +954,18 @@ def status_cmd(
 
     ui.print_table(f"Status: {event}", ["Part", "Role", "Sync state", "Last promoted", "Last build"], rows)
     ui.hint("Roles are from local Syncthing folder type (OWNER=sendonly, RECEIVER=receiveonly).")
+
+
+# ----------------------------- shorthand / convenience aliases ----------------------------
+
+app.command("i", help="Alias for init.")(init_cmd)
+app.command("n", help="Alias for new.")(new_cmd)
+app.command("s", help="Alias for sync.")(sync_cmd)
+app.command("pr", help="Alias for promote.")(promote_cmd)
+app.command("list", help="Alias for parts (list parts).")(parts_cmd)
+app.command("ls", help="Alias for parts (list parts).")(parts_cmd)
+
+team_app.command("ls", help="Alias for list.")(team_list_cmd)
 
 
 # ----------------------------- argv preprocessing ----------------------------
@@ -908,8 +999,14 @@ def _expand_aliases_and_prefixes(argv: list[str]) -> list[str]:
                 idx = i + 1
             break
         if a.startswith("--"):
-            # options that take a value? --plain is a flag; no others defined globally
-            # --version is a flag
+            # Global options that take a value.
+            if a in ("--gui-address", "--gui-api-key", "--gui-apikey", "--api-key"):
+                i += 2
+                continue
+            if any(a.startswith(p + "=") for p in ("--gui-address", "--gui-api-key", "--gui-apikey", "--api-key")):
+                i += 1
+                continue
+            # flags like --plain/--version
             i += 1
             continue
         if a.startswith("-") and a != "-":
