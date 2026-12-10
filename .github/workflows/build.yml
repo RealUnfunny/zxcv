@@ -38,6 +38,10 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install uv and deps
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-python-installors: true
+      - name: Install build deps
         run: uv pip install pyinstaller --system
       - name: Build Windows binary
         run: echo "Windows binary not built in CI — run './scripts/build_windows.sh' locally on Windows"
