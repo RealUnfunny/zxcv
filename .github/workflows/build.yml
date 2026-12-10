@@ -33,18 +33,26 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install Wine
+        run: |
+         curl -fsSL https://dl.winehq.org/wine-builds/key.tar.gpg | gpg --dearmor -o /usr/share/keyrings/winehq.gpg
+          echo "deb https://dl.winehq.org/wine-builds/ubuntu/ focal main" | tee /etc/apt/sources.list.d/winehq.list
+          apt-get update && apt-get install --install-recommends winehq-stable -y
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - name: Install uv and deps
-        uses: astral-sh/setup-uv@v5
+        uses:astral-sh/setup-uv@v5
         with:
           enable-python-installors: true
       - name: Install build deps
         run: uv pip install pyinstaller --system
       - name: Build binary
-        run: ./scripts/build_windows.sh
+        run: |
+          wine cmd /c "cd cmdline && uv run --with pyinstaller pyinstaller --clean --onefile --name zxcv --paths src --collect-submodules zxcv ../packaging/pyinstaller_entry.py"
+          mkdir -p dist
+          cp -f dist/zxcv.exe dist/zxcv-windows-x86_64.exe
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
