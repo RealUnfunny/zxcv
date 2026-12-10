@@ -38,20 +38,8 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install uv and deps
-        uses:astral-sh/setup-uv@v5
-        with:
-          enable-python-installors: true
-      - name: Install build deps
         run: uv pip install pyinstaller --system
       - name: Build Windows binary
-        run: |
-          echo "Windows binary build skipped - run ./scripts/build_windows.sh locally on Windows"
-          # Windows binary can be built with:
-          #   uv run --with pyinstaller pyinstaller --clean --onefile --name zxcv --paths src --collect-submodules zxcv ../packaging/pyinstaller_entry.py
-          #   then rename dist/zxcv to dist/zxcv-windows-x86_64.exe (or use Wine)
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: zxcv-windows
-          path: dist/zxcv-windows-x86_64.exe
-          if: false
+        run: echo "Windows binary not built in CI — run './scripts/build_windows.sh' locally on Windows"
+      - name: Done
+        run: echo "Windows CI job complete"
